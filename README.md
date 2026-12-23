@@ -124,6 +124,23 @@ If the fixtures use JSX, set `jsx` in `compilerOptions`, such as to `"preserve"`
 To check several entry points apart from each other, call `checkDeclarations` for each of them: a module that imports one entry point can hide a type that another one does not export.
 The calls can run at the same time.
 
+### CommonJS
+
+To check the CommonJS build of your package, add a `.cts` fixture:
+
+```ts
+// fixtures/commonjs.cts
+declare function require(name: "my-package"): typeof import("my-package")
+
+const { square } = require("my-package")
+
+console.log(JSON.stringify({ area: square(3) }))
+```
+
+`checkDeclarations` and `checkTypes` include this fixture by default.
+Run it with `await consumer.run("node", ["commonjs.cts"])`.
+Declare `require` as above, because Node.js does not support the TypeScript syntax `import pkg = require("my-package")`.
+
 ### Dependencies with broken types
 
 List the dependencies whose own declarations have errors, rather than enable `skipLibCheck`, which would also skip your package:
@@ -295,7 +312,7 @@ For example, a package that ships ESM and CommonJS and has Vue as a peer depende
 | Vue 3.5 | Current and oldest, for ESM and CommonJS | ESM and CommonJS | ESM |
 | Vue 3.4 | Current, for ESM and CommonJS            | ESM              | —   |
 
-To check both module formats, import your package from a `.mts` fixture for ESM and a `.cts` fixture for CommonJS.
+To check both module formats, import your package from a `.mts` fixture for ESM and a [`.cts` fixture](#commonjs) for CommonJS.
 
 Both builds use the same functions of Vue, so running one of them with Vue 3.4 is enough to find a missing function.
 The checks with Vue 3.5 already cover running CommonJS, Bun, and the oldest TypeScript version.
