@@ -1,5 +1,11 @@
 # npm-consumer
 
+## 1.0.2
+
+### Patch Changes
+
+- a37ce6b: Fix type checks with TypeScript 7.0 failing on the errors of dependencies that `ignoreDependencyErrors` lists.
+
 ## 1.0.1
 
 ### Patch Changes
