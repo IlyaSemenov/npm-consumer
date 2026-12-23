@@ -1,0 +1,19 @@
+# Linked dependencies by default
+
+A consumer project needs the dependencies of the package under test.
+By default, `createConsumer` extracts the tarball, and links only the declared dependencies from the `node_modules` of the repository that contains that package; `install` replaces this with a command of a package manager.
+
+The package under test is above the consumer project, whose own dependencies are in a `node_modules` of its own, so that the package under test cannot import what only the fixtures need.
+
+Linking needs no network and uses the versions installed in the user's repository.
+In a package with two peer dependencies, it was about 4 times faster than a warm `bun install`, 40 times faster than a warm `npm install`, and over 200 times faster than either with an empty cache.
+
+The alternatives:
+
+- Installing by default would check version ranges and the real layout of `node_modules`.
+  But a package without dependencies has nothing to check there, and every other one would pay for the installation in each run, which may also need the registry.
+- Adapters for npm, Bun, and pnpm would spare users the command.
+  But every layout, registry, and flag would need an option of its own, which the command and the configuration of the package manager already have.
+
+Node.js resolves the imports of a linked dependency from its real path, so it can import undeclared packages of the repository that contains the package under test.
+This is accepted, because the dependency is not the package under test.

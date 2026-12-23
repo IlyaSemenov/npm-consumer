@@ -1,0 +1,57 @@
+{
+  "name": "npm-consumer",
+  "version": "0.0.0",
+  "description": "Test your built npm package in a temporary consumer project by type-checking and running fixtures against the packed package",
+  "homepage": "https://github.com/IlyaSemenov/npm-consumer#readme",
+  "bugs": "https://github.com/IlyaSemenov/npm-consumer/issues",
+  "license": "MIT",
+  "author": "Ilya Semenov",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IlyaSemenov/npm-consumer.git"
+  },
+  "files": [
+    "README.md",
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "prepare": "lefthook install",
+    "release": "changesets-release",
+    "types": "bun check && bun check -p tests",
+    "test": "bun test",
+    "test:package": "bun run build && bun test ./tests/package/consumer.package-test.ts",
+    "prepublishOnly": "bun run build",
+    "lint": "oxlint --fix && oxfmt",
+    "lint:check": "oxlint && oxfmt --check"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/core": "^0.18.5",
+    "@changesets/cli": "^3.2.0",
+    "@ilyasemenov/oxc-config": "^0.1.3",
+    "@tsconfig/bun": "^1.0.12",
+    "@types/bun": "^1.5.0",
+    "changesets-release": "^2.4.1",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "publint": "^0.3.25",
+    "tsdown": "^0.23.11",
+    "typescript": "^7.1.2",
+    "typescript-6": "npm:typescript@6.0.3"
+  },
+  "engines": {
+    "bun": ">=1.4",
+    "node": ">=24"
+  },
+  "packageManager": "bun@1.5.0"
+}

@@ -1,0 +1,7 @@
+{
+  "name": "tiny",
+  "version": "1.0.0",
+  "type": "module",
+  "types": "./index.d.ts",
+  "exports": "./index.js"
+}

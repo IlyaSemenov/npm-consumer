@@ -1,0 +1,333 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+
+import { type Consumer, createConsumer } from "./consumer"
+import { pack } from "./pack"
+import { createTemporaryDirectory, removeTemporaryDirectory } from "./temporary"
+import { createRepository, type Files } from "./testing"
+
+/** Returns the files of an installed ESM package whose default export is its name, or `code`. */
+function createInstalledPackage(
+  name: string,
+  manifest: object = {},
+  code = `export default "${name}"`,
+): Files {
+  return {
+    [`node_modules/${name}/package.json`]: {
+      name,
+      version: "1.0.0",
+      type: "module",
+      exports: "./index.js",
+      ...manifest,
+    },
+    [`node_modules/${name}/index.js`]: code,
+  }
+}
+
+describe("linked packages", () => {
+  let repository: Awaited<ReturnType<typeof createRepository>>
+  let consumer: Consumer
+
+  beforeAll(async () => {
+    repository = await createRepository({
+      "package.json": {
+        name: "tested",
+        version: "1.0.0",
+        type: "module",
+        exports: { ".": "./index.js", "./*": "./*.js" },
+        files: ["*.js"],
+        dependencies: { regular: "^1.0.0" },
+        peerDependencies: { peer: "^2.0.0", "optional-peer": "^1.0.0" },
+        peerDependenciesMeta: { "optional-peer": { optional: true } },
+        devDependencies: { tool: "^1.0.0" },
+      },
+      "index.js":
+        'import peer from "peer"\nimport regular from "regular"\nexport default [regular, peer]',
+      "undeclared.js": 'import "tool"',
+      "optional.js": 'import "optional-peer"',
+      ...createInstalledPackage("regular"),
+      ...createInstalledPackage("peer"),
+      ...createInstalledPackage(
+        "peer-2",
+        { name: "peer", version: "2.0.0" },
+        'export default "peer 2"',
+      ),
+      ...createInstalledPackage("optional-peer"),
+      ...createInstalledPackage("tool"),
+      "fixtures/main.js": 'import tested from "tested"\nconsole.log(tested.join())',
+      "fixtures/tool.js": 'import tool from "tool"\nconsole.log(tool)',
+      "fixtures/undeclared.js": 'import "tested/undeclared"',
+      "fixtures/optional.js": 'import "tested/optional"',
+      "fixtures/nested/cwd.js": "console.log(process.cwd())",
+      "fixtures/node_modules/leaked/package.json": {},
+    })
+    consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      dependencies: { tool: "tool", peer: "peer-2" },
+      prepare: dir => writeFile(join(dir, "prepared.js"), 'console.log("prepared")'),
+    })
+  })
+
+  afterAll(async () => {
+    await consumer?.dispose()
+    await repository?.[Symbol.asyncDispose]()
+  })
+
+  describe.each(["node", "bun"])("%s", runtime => {
+    test("imports the package under test with its dependencies, also replaced ones", async () => {
+      expect((await consumer.run(runtime, ["main.js"])).stdout).toBe("regular,peer 2\n")
+    })
+
+    test("imports the dependencies of the consumer, which the package under test cannot import", async () => {
+      expect((await consumer.run(runtime, ["tool.js"])).stdout).toBe("tool\n")
+      await expect(consumer.run(runtime, ["undeclared.js"])).rejects.toThrow("tool")
+    })
+
+    test("does not find an optional peer dependency that the consumer does not list", async () => {
+      await expect(consumer.run(runtime, ["optional.js"])).rejects.toThrow("optional-peer")
+    })
+  })
+
+  test("links each dependency once even when several manifest fields declare it", async () => {
+    const range = { shared: "*", chosen: "*" }
+    await using repository = await createRepository({
+      "package.json": {
+        name: "tested",
+        version: "1.0.0",
+        type: "module",
+        exports: "./index.js",
+        dependencies: { shared: "*" },
+        optionalDependencies: { chosen: "*" },
+        peerDependencies: range,
+      },
+      "index.js": 'export { default } from "shared"',
+      ...createInstalledPackage("shared"),
+      ...createInstalledPackage("chosen"),
+      "fixtures/main.js": 'import tested from "tested"\nconsole.log(tested)',
+    })
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+    })
+    expect((await consumer.run("node", ["main.js"])).stdout).toBe("shared\n")
+  })
+
+  test("runs a command in a directory of the consumer", async () => {
+    const { stdout } = await consumer.run("node", ["cwd.js"], { cwd: "nested" })
+    expect(stdout).toBe(`${join(consumer.dir, "nested")}\n`)
+  })
+
+  test("copies the fixtures without node_modules and prepares them", async () => {
+    expect((await consumer.run("node", ["prepared.js"])).stdout).toBe("prepared\n")
+    expect(existsSync(join(consumer.dir, "node_modules/leaked"))).toBe(false)
+  })
+
+  test("copies the content of symbolic links, and never changes the sources", async () => {
+    await using repository = await createRepository({
+      "shared/package.json": { type: "commonjs" },
+      "fixtures/main.js": "",
+    })
+    const source = join(repository.dir, "shared/package.json")
+    await symlink(source, join(repository.dir, "fixtures/package.json"))
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: false,
+    })
+    expect(JSON.parse(await readFile(join(consumer.dir, "package.json"), "utf8"))).toEqual({
+      private: true,
+      type: "commonjs",
+    })
+    expect(await readFile(source, "utf8")).toBe('{"type":"commonjs"}')
+  })
+
+  test("creates several consumers from one tarball, which outlive it", async () => {
+    const options = { fixtures: join(repository.dir, "fixtures") }
+    const packed = await pack(repository.dir)
+    await using consumer1 = await createConsumer({ ...options, package: packed })
+    await using consumer2 = await createConsumer({ ...options, package: packed })
+    await packed.dispose()
+    for (const consumer of [consumer1, consumer2]) {
+      expect((await consumer.run("node", ["main.js"])).stdout).toBe("regular,peer\n")
+    }
+  })
+})
+
+describe("install", () => {
+  /** Copies the manifest of the consumer to `installed.json` for inspection. */
+  const install = ["node", "-e", 'require("fs").copyFileSync("package.json", "installed.json")']
+
+  test("gives the package manager the package under test, its peer dependencies, and the dependencies of the consumer at the installed versions", async () => {
+    await using repository = await createRepository({
+      "package.json": {
+        name: "tested",
+        version: "1.0.0",
+        dependencies: { regular: "^1.0.0" },
+        peerDependencies: { peer: "*", "optional-peer": "*", chosen: "*" },
+        peerDependenciesMeta: { "optional-peer": { optional: true } },
+      },
+      ...createInstalledPackage("peer", { version: "1.5.0" }),
+      ...createInstalledPackage("chosen"),
+      ...createInstalledPackage("chosen-3", { name: "chosen", version: "3.0.0" }),
+      ...createInstalledPackage("alias", { name: "@scope/original", version: "2.1.0" }),
+      "fixtures/package.json": { type: "commonjs", dependencies: { fixture: "^4.0.0" } },
+    })
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      dependencies: { chosen: "chosen-3", alias: "alias" },
+      install,
+    })
+    expect(JSON.parse(await readFile(join(consumer.dir, "installed.json"), "utf8"))).toEqual({
+      private: true,
+      type: "commonjs",
+      dependencies: {
+        fixture: "^4.0.0",
+        peer: "1.5.0",
+        chosen: "3.0.0",
+        alias: "npm:@scope/original@2.1.0",
+        tested: expect.stringMatching(/^file:.*tested-1\.0\.0\.tgz$/),
+      },
+    })
+  })
+
+  test("installs only the manifest that prepare writes without a package", async () => {
+    await using repository = await createRepository({ "fixtures/main.js": "" })
+    const manifest = { dependencies: { released: "^2.0.0" } }
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: false,
+      install,
+      prepare: dir => writeFile(join(dir, "package.json"), JSON.stringify(manifest)),
+    })
+    expect(JSON.parse(await readFile(join(consumer.dir, "installed.json"), "utf8"))).toEqual(
+      manifest,
+    )
+  })
+
+  test.each([
+    ["npm", ["npm", "install", "--no-audit", "--no-fund"]],
+    ["Bun", ["bun", "install", "--linker", "isolated"]],
+  ])(
+    "installs the tarball with %s",
+    async (_, install) => {
+      await using repository = await createRepository({
+        "package.json": { name: "tested", version: "1.0.0", type: "module", exports: "./index.js" },
+        "index.js": 'export default "installed"',
+        "fixtures/main.js": 'import tested from "tested"\nconsole.log(tested)',
+      })
+      await using consumer = await createConsumer({
+        fixtures: join(repository.dir, "fixtures"),
+        package: repository.dir,
+        install,
+      })
+      expect((await consumer.run("node", ["main.js"])).stdout).toBe("installed\n")
+    },
+    30_000,
+  )
+})
+
+test.each([
+  ["linked", undefined],
+  ["installed", ["node", "-e", ""]],
+])("rejects the package under test among the %s dependencies", async (_, install) => {
+  await using repository = await createRepository({
+    "package.json": { name: "tested", version: "2.0.0" },
+    ...createInstalledPackage("tested"),
+    "fixtures/main.js": "",
+  })
+  const creation = createConsumer({
+    fixtures: join(repository.dir, "fixtures"),
+    package: repository.dir,
+    dependencies: ["tested"],
+    ...(install && { install }),
+  })
+  await expect(creation).rejects.toThrow("must not list tested")
+})
+
+describe("disposal", () => {
+  test("kills the running commands, can be repeated, and forbids further use", async () => {
+    await using repository = await createRepository({ "fixtures/main.js": "" })
+    const consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: false,
+    })
+    const command = consumer.run("node", ["-e", "setInterval(() => {}, 1000)"])
+    const outcome = command.catch((error: Error) => error.message)
+    await Promise.all([consumer.dispose(), consumer.dispose()])
+    expect(await outcome).toContain("was aborted")
+    expect(existsSync(consumer.dir)).toBe(false)
+    await expect(consumer.run("node", ["main.js"])).rejects.toThrow("The consumer is disposed.")
+  })
+})
+
+describe("setup failures", () => {
+  let repository: Awaited<ReturnType<typeof createRepository>>
+  let temporary: string
+  const { TMPDIR } = process.env
+
+  beforeAll(async () => {
+    repository = await createRepository({
+      "package.json": { name: "tested", version: "1.0.0", dependencies: { missing: "*" } },
+      "valid/package.json": { name: "valid", version: "1.0.0" },
+      "invalid/package.json": "{",
+      "fixtures/main.js": "",
+    })
+    temporary = await createTemporaryDirectory()
+    process.env.TMPDIR = temporary
+  })
+
+  afterAll(async () => {
+    if (TMPDIR === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = TMPDIR
+    await removeTemporaryDirectory(temporary)
+    await repository?.[Symbol.asyncDispose]()
+  })
+
+  test.each([
+    ["the package cannot be packed", "invalid", {}, "npm pack"],
+    ["a dependency is not installed", ".", {}, "The package missing is not installed"],
+    [
+      "prepare throws",
+      "valid",
+      {
+        prepare: () => {
+          throw new Error("prepare failed")
+        },
+      },
+      "prepare failed",
+    ],
+    [
+      "the installation fails",
+      "valid",
+      { install: ["node", "-e", "process.exit(1)"] },
+      "exited with code 1",
+    ],
+  ])("removes the consumer when %s", async (_, directory, options, message) => {
+    const creation = createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: join(repository.dir, directory),
+      ...options,
+    })
+    await expect(creation).rejects.toThrow(message)
+    // npm keeps a cache of its own there.
+    const consumers = (await readdir(temporary)).filter(name => name.startsWith("npm-consumer-"))
+    expect(consumers).toEqual([])
+  })
+
+  test("rejects a temporary directory that can resolve other packages", async () => {
+    const parent = join(temporary, "parent")
+    await mkdir(join(parent, "node_modules"), { recursive: true })
+    await mkdir(join(parent, "temporary"))
+    process.env.TMPDIR = join(parent, "temporary")
+    try {
+      await expect(
+        createConsumer({ fixtures: join(repository.dir, "fixtures"), package: false }),
+      ).rejects.toThrow("set TMPDIR")
+    } finally {
+      process.env.TMPDIR = temporary
+    }
+  })
+})
