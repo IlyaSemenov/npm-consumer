@@ -136,8 +136,12 @@ describe.concurrent.each(compilers)("%s", compiler => {
     })
     await expect(consumer.checkDeclarations({ compiler })).rejects.toThrow("TS2307")
   })
+})
 
-  describe("errors in the declarations of a dependency", () => {
+// TypeScript 7.0 is checked besides the pinned version because the README promises to support it, and only it exits with 1 rather than 2 when it finds errors and has nothing to emit.
+describe.concurrent.each([...compilers, "typescript-7.0"])(
+  "errors in the declarations of a dependency with %s",
+  compiler => {
     const files = {
       ...createDeclarationFiles(
         "broken",
@@ -175,8 +179,8 @@ describe.concurrent.each(compilers)("%s", compiler => {
         expect(message).not.toContain("'Missing'")
       }
     })
-  })
-})
+  },
+)
 
 describe.concurrent("options", () => {
   let consumer: Awaited<ReturnType<typeof createTypeConsumer>>

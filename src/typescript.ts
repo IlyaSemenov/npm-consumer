@@ -114,7 +114,7 @@ export async function runTsc(context: TypeScriptContext, options: TscOptions = {
 async function compile(
   context: TypeScriptContext,
   cwd: string,
-  config: Record<string, unknown>,
+  config: { compilerOptions: Record<string, unknown>; include: string[]; exclude: string[] },
   options: CheckTypesOptions,
 ) {
   const { compiler, ignoreDependencyErrors = [], timeout } = options
@@ -137,8 +137,9 @@ async function compile(
     ignored: ignoreDependencyErrors,
     linked: context.linked,
   })
-  // The compiler exits with 2 after it reports errors and finishes, and with 1 when it skips the output because of them.
-  if (exitCode === 2 && ignored.length > 0 && rest.length === 0 && stderr.trim() === "") return
+  // The compiler exits with 2 after it reports errors and finishes, and with 1 when it skips the output because of them; TypeScript 7.0, unlike 6.0 and 7.1, also exits with 1 when there is nothing to emit.
+  const finished = exitCode === 2 || (exitCode === 1 && config.compilerOptions.noEmit === true)
+  if (finished && ignored.length > 0 && rest.length === 0 && stderr.trim() === "") return
   const onlyRest = rest.length > 0 && ignored.length > 0
   throw new CommandError(
     onlyRest

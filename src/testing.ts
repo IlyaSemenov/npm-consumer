@@ -20,7 +20,7 @@ export async function createRepository(files: Files) {
   const dir = await createTemporaryDirectory()
   await writeFiles(dir, files)
   await mkdir(join(dir, "node_modules"), { recursive: true })
-  for (const name of ["typescript", "typescript-6"]) {
+  for (const name of ["typescript", "typescript-6", "typescript-7.0"]) {
     await symlink(join(import.meta.dir, "../node_modules", name), join(dir, "node_modules", name))
   }
   return { dir, [Symbol.asyncDispose]: () => removeTemporaryDirectory(dir) }
