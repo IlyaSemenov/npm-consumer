@@ -1,6 +1,6 @@
 {
   "name": "npm-consumer",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Test your built npm package in a temporary consumer project by type-checking and running fixtures against the packed package",
   "homepage": "https://github.com/IlyaSemenov/npm-consumer#readme",
   "bugs": "https://github.com/IlyaSemenov/npm-consumer/issues",
