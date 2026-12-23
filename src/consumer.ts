@@ -39,7 +39,8 @@ export interface ConsumerOptions {
    * Packages that the fixtures use besides the package under test, at the versions that your repository has installed.
    *
    * An object maps the names in the consumer to the names in your repository, such as `{ "vue-router": "vue-router-4" }`.
-   * The required dependencies and peer dependencies of the package under test need no listing; an optional peer dependency does.
+   * The required peer dependencies of the package under test need no listing; an optional peer dependency does.
+   * Without `install`, the fixtures can import a regular dependency of the package under test only when it is listed.
    */
   dependencies?: readonly string[] | Readonly<Record<string, string>>
   /**
@@ -174,7 +175,9 @@ async function writeManifest(
  * Extracts the package under test, and links the packages of the repository.
  *
  * contributing/decisions/consumers/linked-dependencies-by-default.md weighs installing them.
- * The package and its declared dependencies are in `node_modules` of `root`, above the project, whose own dependencies the package cannot import.
+ * The package is in `node_modules` of `root`, above the project, whose own dependencies the package cannot import.
+ * Beside the package are its required peer dependencies and those of its dependencies that `own` lists, for the project to import them too.
+ * Its other regular and optional dependencies are in its own `node_modules`, where the project cannot import them.
  */
 async function linkPackages(options: {
   root: string
@@ -183,7 +186,10 @@ async function linkPackages(options: {
   own: InstalledPackage[]
 }): Promise<InstalledPackage[]> {
   const { root, dir, tarball, own } = options
+  /** Peer dependencies, which the package shares with the project. */
   const shared: InstalledPackage[] = []
+  /** Dependencies of the package alone. */
+  const inner: InstalledPackage[] = []
   let declared: ReturnType<typeof getDeclaredDependencies> | undefined
   if (tarball) {
     const { manifest, path } = tarball
@@ -193,20 +199,26 @@ async function linkPackages(options: {
 
     declared = getDeclaredDependencies(manifest)
     const isInherited = (name: string) => !own.some(item => item.name === name)
-    for (const name of [...declared.regular, ...declared.peers].filter(isInherited)) {
+    for (const name of declared.regular.filter(isInherited)) {
+      inner.push({ name, directory: await resolveInstalled(name, [tarball.directory]) })
+    }
+    for (const name of declared.peers.filter(isInherited)) {
       shared.push({ name, directory: await resolveInstalled(name, [tarball.directory]) })
     }
     for (const name of declared.optional.filter(isInherited)) {
       const directory = await findInstalled(name, [tarball.directory])
-      if (directory !== undefined) shared.push({ name, directory })
+      if (directory !== undefined) inner.push({ name, directory })
     }
-    await expectFittingVersions(manifest.name, declared.specifiers, [...shared, ...own])
+    await expectFittingVersions(manifest.name, declared.specifiers, [...inner, ...shared, ...own])
+    // The tarball can contain bundled dependencies, which take precedence.
+    const missing = inner.filter(({ name }) => !existsSync(join(target, "node_modules", name)))
+    await completeAll(missing.map(item => link(item, target)))
   }
   await completeAll([
     ...shared.map(item => link(item, root)),
     ...own.map(item => link(item, declared?.specifiers.has(item.name) ? root : dir)),
   ])
-  return [...shared, ...own]
+  return [...inner, ...shared, ...own]
 }
 
 /** Returns the handle of a consumer that is ready; contributing/decisions/consumers/disposable-consumers.md weighs passing it to a callback. */

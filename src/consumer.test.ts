@@ -59,6 +59,8 @@ describe("linked packages", () => {
       ...createInstalledPackage("tool"),
       "fixtures/main.js": 'import tested from "tested"\nconsole.log(tested.join())',
       "fixtures/tool.js": 'import tool from "tool"\nconsole.log(tool)',
+      "fixtures/peer.js": 'import peer from "peer"\nconsole.log(peer)',
+      "fixtures/regular.js": 'import "regular"',
       "fixtures/undeclared.js": 'import "tested/undeclared"',
       "fixtures/optional.js": 'import "tested/optional"',
       "fixtures/nested/cwd.js": "console.log(process.cwd())",
@@ -87,12 +89,17 @@ describe("linked packages", () => {
       await expect(consumer.run(runtime, ["undeclared.js"])).rejects.toThrow("tool")
     })
 
+    test("imports the peer dependencies of the package under test in the consumer, but not its regular dependencies", async () => {
+      expect((await consumer.run(runtime, ["peer.js"])).stdout).toBe("peer 2\n")
+      await expect(consumer.run(runtime, ["regular.js"])).rejects.toThrow("regular")
+    })
+
     test("does not find an optional peer dependency that the consumer does not list", async () => {
       await expect(consumer.run(runtime, ["optional.js"])).rejects.toThrow("optional-peer")
     })
   })
 
-  test("links each dependency once even when several manifest fields declare it", async () => {
+  test("links each dependency once even when several manifest fields declare it, and hides an optional one from the consumer", async () => {
     await using repository = await createRepository({
       "package.json": {
         name: "tested",
@@ -104,16 +111,56 @@ describe("linked packages", () => {
         // The other fields take precedence, so the installed versions need not fit these ranges.
         peerDependencies: { shared: "^2.0.0", chosen: "^2.0.0" },
       },
-      "index.js": 'export { default } from "shared"',
+      "index.js":
+        'import chosen from "chosen"\nimport shared from "shared"\nexport default [shared, chosen]',
       ...createInstalledPackage("shared"),
       ...createInstalledPackage("chosen"),
+      "fixtures/main.js": 'import tested from "tested"\nconsole.log(tested.join())',
+      "fixtures/chosen.js": 'import "chosen"',
+    })
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+    })
+    expect((await consumer.run("node", ["main.js"])).stdout).toBe("shared,chosen\n")
+    await expect(consumer.run("node", ["chosen.js"])).rejects.toThrow("chosen")
+  })
+
+  test("lets the consumer import a regular dependency that it lists, and a peer dependency that it does not", async () => {
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      dependencies: ["regular"],
+    })
+    await consumer.run("node", ["regular.js"])
+    expect((await consumer.run("node", ["main.js"])).stdout).toBe("regular,peer\n")
+    expect((await consumer.run("node", ["peer.js"])).stdout).toBe("peer\n")
+  })
+
+  test("keeps the dependencies that the tarball bundles", async () => {
+    await using repository = await createRepository({
+      "package.json": {
+        name: "tested",
+        version: "1.0.0",
+        type: "module",
+        exports: "./index.js",
+        dependencies: { bundled: "^1.0.0" },
+        bundleDependencies: ["bundled"],
+      },
+      "index.js": 'export { default } from "bundled"',
+      ...createInstalledPackage("bundled"),
       "fixtures/main.js": 'import tested from "tested"\nconsole.log(tested)',
     })
     await using consumer = await createConsumer({
       fixtures: join(repository.dir, "fixtures"),
       package: repository.dir,
     })
-    expect((await consumer.run("node", ["main.js"])).stdout).toBe("shared\n")
+    // Only the bundled copy still has the original code.
+    await writeFile(
+      join(repository.dir, "node_modules/bundled/index.js"),
+      'export default "linked"',
+    )
+    expect((await consumer.run("node", ["main.js"])).stdout).toBe("bundled\n")
   })
 
   test("rejects replacement versions outside the ranges declared by the package under test", async () => {

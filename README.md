@@ -171,7 +171,7 @@ await consumer.tsc({ compiler: "typescript-6", project: "tsconfig.custom.json" }
 
 ## Adding dependencies
 
-The consumer gets the dependencies and the required peer dependencies of your package without listing them.
+The consumer gets the required peer dependencies of your package without listing them.
 List the other packages that the fixtures import, and the optional peer dependencies that they need:
 
 ```ts
@@ -180,6 +180,9 @@ await using consumer = await createConsumer({
   dependencies: ["postgres", "@types/node"],
 })
 ```
+
+By default, the fixtures can import a regular dependency of your package only if you list it.
+This lets `checkDeclarations` detect a missing re-export when a declaration needs to name a type from that dependency.
 
 To use the types of Node.js in the checks, also pass `compilerOptions: { types: ["node"] }` to them.
 

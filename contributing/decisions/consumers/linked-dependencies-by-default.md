@@ -4,6 +4,9 @@ A consumer project needs the dependencies of the package under test.
 By default, `createConsumer` extracts the tarball, and links only the declared dependencies from the `node_modules` of the repository that contains that package; `install` replaces this with a command of a package manager.
 
 The package under test is above the consumer project, whose own dependencies are in a `node_modules` of its own, so that the package under test cannot import what only the fixtures need.
+It shares its required peer dependencies with the project, and those of its dependencies that the test lists.
+Its other regular and optional dependencies are inside of it, where the project cannot import them.
+A hoisted layout, such as the default one of npm, can hide a missing re-export, because TypeScript can name the type through the dependency directly, while the same declaration can fail to emit in a strict layout.
 
 Linking needs no network and uses the versions installed in the user's repository.
 `createConsumer` compares them with the ranges that the package under test declares, because the tests can pass with a peer dependency outside of its range, although npm refuses to install it.

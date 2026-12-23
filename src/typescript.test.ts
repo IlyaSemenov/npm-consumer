@@ -127,6 +127,21 @@ describe.concurrent.each(compilers)("%s", compiler => {
     )
   })
 
+  test("rejects declarations that need a type of a dependency that the package under test does not export", async () => {
+    await using consumer = await createTypeConsumer(
+      'import type { Item } from "regular"\nexport declare function getItem(): Item',
+      {
+        ...createDeclarationFiles("regular", "export interface Item { id: number }"),
+        "fixtures/item.ts": 'import { getItem } from "tested"\nexport const item = getItem()',
+      },
+      { manifest: { dependencies: { regular: "^1.0.0" } } },
+    )
+    await consumer.checkTypes({ compiler })
+    await expect(consumer.checkDeclarations({ compiler })).rejects.toThrow(
+      /TS2883|TS2742|non-portable/,
+    )
+  })
+
   test("rejects a use of old declarations that the consumer contains", async () => {
     await using consumer = await createTypeConsumer("export {}", {
       "fixtures/value.ts": "export const value = 1",
@@ -151,7 +166,7 @@ describe.concurrent.each([...compilers, "typescript-7.0"])(
       "fixtures/declaration-consumer/item.ts":
         'import { item } from "../declarations/item.js"\nexport const id: number = item.id',
     }
-    const options = { manifest: { dependencies: { broken: "*" } } }
+    const options = { manifest: { peerDependencies: { broken: "*" } } }
     const declarations =
       'import type { Item } from "broken"\nexport declare function getItem(): Item'
 
