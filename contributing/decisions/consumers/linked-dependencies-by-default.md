@@ -6,11 +6,12 @@ By default, `createConsumer` extracts the tarball, and links only the declared d
 The package under test is above the consumer project, whose own dependencies are in a `node_modules` of its own, so that the package under test cannot import what only the fixtures need.
 
 Linking needs no network and uses the versions installed in the user's repository.
+`createConsumer` compares them with the ranges that the package under test declares, because the tests can pass with a peer dependency outside of its range, although npm refuses to install it.
 In a package with two peer dependencies, it was about 4 times faster than a warm `bun install`, 40 times faster than a warm `npm install`, and over 200 times faster than either with an empty cache.
 
 The alternatives:
 
-- Installing by default would check version ranges and the real layout of `node_modules`.
+- Installing by default would also let the package manager check the ranges of transitive dependencies, and use the real layout of `node_modules`.
   But a package without dependencies has nothing to check there, and every other one would pay for the installation in each run, which may also need the registry.
 - Adapters for npm, Bun, and pnpm would spare users the command.
   But every layout, registry, and flag would need an option of its own, which the command and the configuration of the package manager already have.

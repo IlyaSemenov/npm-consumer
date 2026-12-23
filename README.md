@@ -175,11 +175,15 @@ await using consumer = await createConsumer({
 })
 ```
 
+The version must fit the range that your package declares.
+To test an unsupported peer dependency, [install it](#installing-with-a-package-manager) with a command that accepts it, such as `npm install --legacy-peer-deps`.
+
 ## Installing with a package manager
 
 By default, the consumer links the dependencies that your repository has installed.
 This is fast and needs no network, and your package still fails to import a package that it does not declare.
-It does not check that the version ranges of your package can be installed, and a linked dependency can import any package that it finds in your repository.
+`createConsumer` fails if a linked version does not fit the range that your package declares, but does not check the ranges that its dependencies declare.
+A linked dependency can also import any package that it finds in your repository.
 
 When versions or the layout of `node_modules` matter, pass the command that installs the packages of the consumer:
 

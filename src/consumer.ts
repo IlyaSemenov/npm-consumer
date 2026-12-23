@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
 import {
+  expectFittingVersions,
   findInstalled,
   getDeclaredDependencies,
   getInstalledSpecifier,
@@ -44,7 +45,8 @@ export interface ConsumerOptions {
   /**
    * Command that installs the packages of the consumer, such as `["npm", "install"]`.
    *
-   * Without it, the consumer links the packages that your repository has installed, which is faster and needs no network, but checks neither version ranges nor the layout of `node_modules`.
+   * Without it, the consumer links the packages that your repository has installed, which is faster and needs no network.
+   * Their versions must fit the ranges that the package under test declares, but the ranges of its dependencies and the layout of `node_modules` are not checked.
    */
   install?: readonly string[]
   /** Changes the files of the consumer before its packages are installed; receives its directory. */
@@ -182,15 +184,14 @@ async function linkPackages(options: {
 }): Promise<InstalledPackage[]> {
   const { root, dir, tarball, own } = options
   const shared: InstalledPackage[] = []
-  let declaredNames = new Set<string>()
+  let declared: ReturnType<typeof getDeclaredDependencies> | undefined
   if (tarball) {
     const { manifest, path } = tarball
     const target = join(root, "node_modules", manifest.name)
     await mkdir(target, { recursive: true })
     await extract(path, target)
 
-    const declared = getDeclaredDependencies(manifest)
-    declaredNames = declared.all
+    declared = getDeclaredDependencies(manifest)
     const isInherited = (name: string) => !own.some(item => item.name === name)
     for (const name of [...declared.regular, ...declared.peers].filter(isInherited)) {
       shared.push({ name, directory: await resolveInstalled(name, [tarball.directory]) })
@@ -199,10 +200,11 @@ async function linkPackages(options: {
       const directory = await findInstalled(name, [tarball.directory])
       if (directory !== undefined) shared.push({ name, directory })
     }
+    await expectFittingVersions(manifest.name, declared.specifiers, [...shared, ...own])
   }
   await completeAll([
     ...shared.map(item => link(item, root)),
-    ...own.map(item => link(item, declaredNames.has(item.name) ? root : dir)),
+    ...own.map(item => link(item, declared?.specifiers.has(item.name) ? root : dir)),
   ])
   return [...shared, ...own]
 }

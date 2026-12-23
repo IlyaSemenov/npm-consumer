@@ -39,7 +39,7 @@ describe("linked packages", () => {
         exports: { ".": "./index.js", "./*": "./*.js" },
         files: ["*.js"],
         dependencies: { regular: "^1.0.0" },
-        peerDependencies: { peer: "^2.0.0", "optional-peer": "^1.0.0" },
+        peerDependencies: { peer: "^1.0.0 || ^2.0.0", "optional-peer": "^1.0.0" },
         peerDependenciesMeta: { "optional-peer": { optional: true } },
         devDependencies: { tool: "^1.0.0" },
       },
@@ -54,6 +54,7 @@ describe("linked packages", () => {
         { name: "peer", version: "2.0.0" },
         'export default "peer 2"',
       ),
+      ...createInstalledPackage("peer-3", { name: "peer", version: "3.0.0" }),
       ...createInstalledPackage("optional-peer"),
       ...createInstalledPackage("tool"),
       "fixtures/main.js": 'import tested from "tested"\nconsole.log(tested.join())',
@@ -92,16 +93,16 @@ describe("linked packages", () => {
   })
 
   test("links each dependency once even when several manifest fields declare it", async () => {
-    const range = { shared: "*", chosen: "*" }
     await using repository = await createRepository({
       "package.json": {
         name: "tested",
         version: "1.0.0",
         type: "module",
         exports: "./index.js",
-        dependencies: { shared: "*" },
-        optionalDependencies: { chosen: "*" },
-        peerDependencies: range,
+        dependencies: { shared: "^1.0.0" },
+        optionalDependencies: { chosen: "^1.0.0" },
+        // The other fields take precedence, so the installed versions need not fit these ranges.
+        peerDependencies: { shared: "^2.0.0", chosen: "^2.0.0" },
       },
       "index.js": 'export { default } from "shared"',
       ...createInstalledPackage("shared"),
@@ -113,6 +114,22 @@ describe("linked packages", () => {
       package: repository.dir,
     })
     expect((await consumer.run("node", ["main.js"])).stdout).toBe("shared\n")
+  })
+
+  test("rejects replacement versions outside the ranges declared by the package under test", async () => {
+    const creation = createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      dependencies: {
+        regular: "peer-3",
+        peer: "peer-3",
+        "optional-peer": "peer-3",
+        tool: "peer-3",
+      },
+    })
+    await expect(creation).rejects.toThrow(
+      /: regular@3\.0\.0 does not satisfy \^1\.0\.0, peer@3\.0\.0 does not satisfy \^1\.0\.0 \|\| \^2\.0\.0, optional-peer@3\.0\.0 does not satisfy \^1\.0\.0\. /,
+    )
   })
 
   test("runs a command in a directory of the consumer", async () => {
@@ -273,6 +290,12 @@ describe("setup failures", () => {
       "package.json": { name: "tested", version: "1.0.0", dependencies: { missing: "*" } },
       "valid/package.json": { name: "valid", version: "1.0.0" },
       "invalid/package.json": "{",
+      "outdated/package.json": {
+        name: "outdated",
+        version: "1.0.0",
+        peerDependencies: { peer: "^2.0.0" },
+      },
+      ...createInstalledPackage("peer"),
       "fixtures/main.js": "",
     })
     temporary = await createTemporaryDirectory()
@@ -289,6 +312,12 @@ describe("setup failures", () => {
   test.each([
     ["the package cannot be packed", "invalid", {}, "npm pack"],
     ["a dependency is not installed", ".", {}, "The package missing is not installed"],
+    [
+      "an installed dependency has an unsupported version",
+      "outdated",
+      {},
+      "peer@1.0.0 does not satisfy ^2.0.0",
+    ],
     [
       "prepare throws",
       "valid",

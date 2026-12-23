@@ -2,6 +2,8 @@ import { existsSync } from "node:fs"
 import { mkdir, realpath, symlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
+import { satisfies, validRange } from "semver"
+
 import { type PackageManifest, readManifest } from "./pack"
 
 /** Package installed in the user's repository, for the consumer to use under `name`. */
@@ -42,8 +44,8 @@ interface DeclaredDependencies {
   optional: string[]
   /** Peer dependencies without the optional ones, which npm does not install by itself. */
   peers: string[]
-  /** Every package that the manifest declares, including optional peers. */
-  all: Set<string>
+  /** Version specifiers of every package that the manifest declares, including optional peers. */
+  specifiers: Map<string, string>
 }
 
 /** Returns the dependencies that a manifest declares, each in one group. */
@@ -59,7 +61,48 @@ export function getDeclaredDependencies(manifest: PackageManifest): DeclaredDepe
     peers: allPeers.filter(
       name => !others.has(name) && !manifest.peerDependenciesMeta?.[name]?.optional,
     ),
-    all: new Set([...regular, ...optional, ...allPeers]),
+    specifiers: new Map(
+      Object.entries({
+        ...manifest.peerDependencies,
+        ...manifest.dependencies,
+        ...manifest.optionalDependencies,
+      }),
+    ),
+  }
+}
+
+/**
+ * Tells whether an installed version fits a specifier of a manifest, such as `^1.0.0` or `npm:original@^1.0.0`.
+ *
+ * Only version ranges are checked.
+ * Other specifiers, such as tags, Git URLs, and `workspace:^`, which other package managers replace when they publish, accept any installed version.
+ */
+export function fitsSpecifier(version: string, specifier: string): boolean {
+  const range = specifier.replace(/^npm:@?[^@]+@?/, "").trim() || "*"
+  // npm accepts any prerelease for `*`; other ranges use the prerelease rules of semver.
+  if (range === "*" || validRange(range, { loose: true }) === null) return true
+  return satisfies(version, range, { loose: true })
+}
+
+/** Throws if a linked package has a version that does not fit its specifier in the package under test. */
+export async function expectFittingVersions(
+  packageName: string,
+  specifiers: ReadonlyMap<string, string>,
+  linked: readonly InstalledPackage[],
+) {
+  const conflicts: string[] = []
+  for (const { name, directory } of linked) {
+    const specifier = specifiers.get(name)
+    if (specifier === undefined) continue
+    const { version } = await readManifest(directory)
+    if (!fitsSpecifier(version, specifier)) {
+      conflicts.push(`${name}@${version} does not satisfy ${specifier}`)
+    }
+  }
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Linked dependency versions do not satisfy the ranges declared by ${packageName}: ${conflicts.join(", ")}. To test an unsupported peer dependency, pass an install command that accepts it.`,
+    )
   }
 }
 
