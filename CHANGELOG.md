@@ -1,5 +1,11 @@
 # npm-consumer
 
+## 1.0.3
+
+### Patch Changes
+
+- feb41f3: Fix `checkDeclarations` passing when your package does not re-export a type of its dependency that the declarations need.
+
 ## 1.0.2
 
 ### Patch Changes
