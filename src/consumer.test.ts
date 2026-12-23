@@ -291,6 +291,25 @@ describe("install", () => {
     },
     30_000,
   )
+
+  test("runs an installed executable rather than one of the same name in PATH", async () => {
+    await using repository = await createRepository({
+      "package.json": { name: "tested", version: "1.0.0", bin: { tar: "./cli.js" } },
+      "cli.js": '#!/usr/bin/env node\nconsole.log("installed", process.env.ADDED)',
+      "fixtures/nested/main.js": "",
+    })
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      install: ["bun", "install"],
+    })
+    const options = { cwd: "nested", env: { ADDED: "added" } }
+    expect((await consumer.run("tar", [], options)).stdout).toBe("installed added\n")
+    // The caller controls the whole `PATH`.
+    await expect(consumer.run("tar", [], { env: { PATH: "/nonexistent" } })).rejects.toThrow(
+      "tar could not start",
+    )
+  }, 60_000)
 })
 
 test.each([

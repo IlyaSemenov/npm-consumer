@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { delimiter, join, resolve } from "node:path"
 
 import {
   expectFittingVersions,
@@ -64,7 +64,11 @@ export interface ConsumerRunOptions extends RunOptions {
 export interface Consumer extends AsyncDisposable {
   /** Directory of the consumer. */
   readonly dir: string
-  /** Runs a command in the consumer. */
+  /**
+   * Runs a command in the consumer.
+   *
+   * It adds `node_modules/.bin` of the consumer to the start of the inherited `PATH`; `PATH` of `env` replaces both.
+   */
   run(command: string, args?: readonly string[], options?: ConsumerRunOptions): Promise<RunResult>
   /** Type-checks the modules of the consumer. */
   checkTypes(options?: CheckTypesOptions): Promise<void>
@@ -221,6 +225,14 @@ async function linkPackages(options: {
   return [...inner, ...shared, ...own]
 }
 
+/** Returns `node_modules/.bin` of the consumer in `dir` followed by the inherited `PATH`. */
+function getExecutableSearchPath(dir: string): string {
+  const { PATH } = process.env
+  const executables = join(dir, "node_modules/.bin")
+  // An empty entry would mean the working directory.
+  return PATH ? `${executables}${delimiter}${PATH}` : executables
+}
+
 /** Returns the handle of a consumer that is ready; contributing/decisions/consumers/disposable-consumers.md weighs passing it to a callback. */
 function createHandle(
   { root, dir, controller }: { root: string; dir: string; controller: AbortController },
@@ -263,8 +275,15 @@ function createHandle(
 
   return {
     dir,
-    run: (command, args = [], { cwd = ".", ...options } = {}) =>
-      track(() => runCommand([command, ...args], { ...options, cwd: resolve(dir, cwd), signal })),
+    run: (command, args = [], { cwd = ".", env, ...options } = {}) =>
+      track(() =>
+        runCommand([command, ...args], {
+          ...options,
+          env: { PATH: getExecutableSearchPath(dir), ...env },
+          cwd: resolve(dir, cwd),
+          signal,
+        }),
+      ),
     checkTypes: options => track(() => checkTypes(context, options)),
     checkDeclarations: options => track(() => checkDeclarations(context, options)),
     tsc: options => track(() => runTsc(context, options)),

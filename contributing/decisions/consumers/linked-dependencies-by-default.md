@@ -21,3 +21,4 @@ The alternatives:
 
 Node.js resolves the imports of a linked dependency from its real path, so it can import undeclared packages of the repository that contains the package under test.
 This is accepted, because the dependency is not the package under test.
+A tool that also resolves imports from its own directory finds these packages for the package under test too, so testing with such a tool needs `install` to detect an undeclared import.

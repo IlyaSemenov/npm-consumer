@@ -201,9 +201,10 @@ To test an unsupported peer dependency, [install it](#installing-with-a-package-
 ## Installing with a package manager
 
 By default, the consumer links the dependencies that your repository has installed.
-This is fast and needs no network, and your package still fails to import a package that it does not declare.
+This is fast and needs no network, and Node.js and Bun still refuse to import a package that your package does not declare.
 `createConsumer` fails if a linked version does not fit the range that your package declares, but does not check the ranges that its dependencies declare.
 A linked dependency can also import any package that it finds in your repository.
+A linked tool can hide an undeclared import: Nuxt, for example, also resolves the imports of your package from its own directory.
 
 When versions or the layout of `node_modules` matter, pass the command that installs the packages of the consumer:
 
@@ -262,6 +263,10 @@ Pass `reject: false` to get a nonzero exit code instead.
 ```ts
 const { exitCode } = await consumer.run("node", ["cli.js", "--invalid"], { reject: false })
 ```
+
+`run` adds `node_modules/.bin` of the consumer to the start of `PATH`, so after an [installation with a package manager](#installing-with-a-package-manager), `vitest` is the one that the consumer installed.
+Linked dependencies have no executables there: `run` finds the ones of your repository if `PATH` contains them, such as when a script of your `package.json` runs the tests.
+`PATH` in `env` replaces the whole search path.
 
 A command that takes more than 60 seconds is killed with the processes that it started, except detached ones; change the limit with `timeout`.
 The size of the output is limited too, and a command that exceeds the limit is killed.
