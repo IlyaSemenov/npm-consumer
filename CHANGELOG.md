@@ -1,5 +1,11 @@
 # npm-consumer
 
+## 1.1.0
+
+### Minor Changes
+
+- 35927b0: `run` looks for commands in `node_modules/.bin` of the consumer before `PATH`.
+
 ## 1.0.3
 
 ### Patch Changes
