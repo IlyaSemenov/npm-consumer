@@ -1,6 +1,7 @@
 import { relative, resolve } from "node:path"
 
 import type { InstalledPackage } from "./dependencies"
+import { isWithin } from "./files"
 
 /** Returns the name of the package that contains `file` by the innermost `node_modules` of its path. */
 function getPackageName(file: string): string | undefined {
@@ -13,8 +14,9 @@ function getPackageName(file: string): string | undefined {
 
 /** Tells whether `file` belongs to a linked package itself rather than to a dependency nested in it. */
 function belongsTo(file: string, { directory }: InstalledPackage): boolean {
-  const path = relative(directory, file)
-  return !/^\.\.(?:[\\/]|$)/.test(path) && !path.split(/[\\/]/).includes("node_modules")
+  return (
+    isWithin(file, directory) && !relative(directory, file).split(/[\\/]/).includes("node_modules")
+  )
 }
 
 /**

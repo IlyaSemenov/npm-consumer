@@ -1,5 +1,10 @@
 import { cp, mkdir, readdir } from "node:fs/promises"
-import { basename, join, resolve } from "node:path"
+import { basename, join, relative, resolve } from "node:path"
+
+/** Tells whether the absolute `path` is `directory` or is inside of it, comparing the paths without reading the file system. */
+export function isWithin(path: string, directory: string): boolean {
+  return !/^\.\.(?:[\\/]|$)/.test(relative(directory, path))
+}
 
 /** Waits until all operations end, then throws the first error, so that no operation writes files after its caller starts to remove them. */
 export async function completeAll(operations: Promise<unknown>[]): Promise<void> {

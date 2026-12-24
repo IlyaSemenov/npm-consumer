@@ -8,6 +8,9 @@ It shares its required peer dependencies with the project, and those of its depe
 Its other regular and optional dependencies are inside of it, where the project cannot import them.
 A hoisted layout, such as the default one of npm, can hide a missing re-export, because TypeScript can name the type through the dependency directly, while the same declaration can fail to emit in a strict layout.
 
+Each directory listed in `copies` has a link to another extracted copy of the package under test, which is also outside of the consumer project.
+Extracting the copy right into the directory would save the link, but the copy could then import what only the fixtures need, and would look for its peer dependencies along a different path from the main copy.
+
 Linking needs no network and uses the versions installed in the user's repository.
 `createConsumer` compares them with the ranges that the package under test declares, because the tests can pass with a peer dependency outside of its range, although npm refuses to install it.
 In a package with two peer dependencies, it was about 4 times faster than a warm `bun install`, 40 times faster than a warm `npm install`, and over 200 times faster than either with an empty cache.

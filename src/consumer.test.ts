@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { type Consumer, createConsumer } from "./consumer"
 import { pack } from "./pack"
 import { createTemporaryDirectory, removeTemporaryDirectory } from "./temporary"
-import { createRepository, type Files } from "./testing"
+import { createRepository, type Files, writeFiles } from "./testing"
 
 /** Returns the files of an installed ESM package whose default export is its name, or `code`. */
 function createInstalledPackage(
@@ -216,6 +216,172 @@ describe("linked packages", () => {
     for (const consumer of [consumer1, consumer2]) {
       expect((await consumer.run("node", ["main.js"])).stdout).toBe("regular,peer\n")
     }
+  })
+})
+
+describe("copies", () => {
+  let repository: Awaited<ReturnType<typeof createRepository>>
+  let consumer: Consumer
+
+  beforeAll(async () => {
+    repository = await createRepository({
+      "package.json": {
+        name: "@scope/tested",
+        version: "1.0.0",
+        type: "module",
+        exports: {
+          ".": { types: "./index.d.ts", default: "./index.js" },
+          "./undeclared": "./undeclared.js",
+        },
+        files: ["*.js", "*.d.ts"],
+        dependencies: { regular: "^1.0.0" },
+        peerDependencies: { peer: "^1.0.0" },
+      },
+      "index.js":
+        'export { default as peer } from "peer"\nexport { default as regular } from "regular"\nexport class Tested { #id = 1 }',
+      "index.d.ts": "export declare class Tested { #id: number }",
+      "undeclared.js": 'import "tool"',
+      ...createInstalledPackage("regular", {}, "export default {}"),
+      ...createInstalledPackage("peer", {}, "export default {}"),
+      ...createInstalledPackage("tool"),
+      "fixtures/main.js": `
+        import * as main from "@scope/tested"
+        import peer from "peer"
+        import * as inner from "./shared/inner/copy.js"
+        import * as shared from "./shared/copy.js"
+        const copies = [main, shared, inner]
+        console.log(JSON.stringify({
+          classes: new Set(copies.map(copy => copy.Tested)).size,
+          sameRegular: copies.every(copy => copy.regular === main.regular),
+          samePeer: copies.every(copy => copy.peer === peer),
+        }))
+      `,
+      "fixtures/shared/copy.js": 'export * from "@scope/tested"',
+      "fixtures/shared/inner/copy.js": 'export * from "@scope/tested"',
+      "fixtures/shared/regular.js": 'import "regular"',
+      "fixtures/shared/tool.js": 'import "tool"',
+      "fixtures/shared/undeclared.js": 'import "@scope/tested/undeclared"',
+      "fixtures/types.ts":
+        'import { Tested } from "@scope/tested"\nimport { create } from "./shared/create.ts"\nexport const created = create()\nexport const tested: Tested = created',
+      "fixtures/shared/create.ts":
+        'import { Tested } from "@scope/tested"\nexport const create = () => new Tested()',
+    })
+    consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      dependencies: ["tool"],
+      // Different spellings of a directory mean one copy.
+      copies: ["shared", "./shared/", "shared/inner"],
+    })
+  })
+
+  afterAll(async () => {
+    await consumer?.dispose()
+    await repository?.[Symbol.asyncDispose]()
+  })
+
+  describe.each(["node", "bun"])("%s", runtime => {
+    test("loads a separate copy in each directory, with the same dependencies", async () => {
+      expect(JSON.parse((await consumer.run(runtime, ["main.js"])).stdout)).toEqual({
+        classes: 3,
+        sameRegular: true,
+        samePeer: true,
+      })
+    })
+
+    test("keeps the regular dependencies of a copy out of reach of the consumer", async () => {
+      await expect(consumer.run(runtime, ["shared/regular.js"])).rejects.toThrow(
+        "Cannot find package 'regular'",
+      )
+    })
+
+    test("keeps the dependencies of the consumer out of reach of a copy", async () => {
+      await consumer.run(runtime, ["shared/tool.js"])
+      await expect(consumer.run(runtime, ["shared/undeclared.js"])).rejects.toThrow(
+        "Cannot find package 'tool'",
+      )
+    })
+  })
+
+  test("checks types and declarations as if there were one copy", async () => {
+    const options = { include: ["types.ts"] }
+    await Promise.all([consumer.checkTypes(options), consumer.checkDeclarations(options)])
+  }, 30_000)
+
+  test("accepts a directory that prepare creates", async () => {
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      copies: ["prepared"],
+      prepare: dir => writeFiles(dir, { "prepared/main.js": 'import "@scope/tested"' }),
+    })
+    await consumer.run("node", ["prepared/main.js"])
+    expect(existsSync(join(consumer.dir, "prepared/node_modules/@scope/tested"))).toBe(true)
+  })
+
+  test.each([
+    ["a directory outside of the consumer", { copies: ["../shared"] }, 'not "../shared"'],
+    ["the consumer itself", { copies: ["."] }, 'not "."'],
+    ["a missing directory", { copies: ["missing"] }, 'has no directory "missing"'],
+    ["a file", { copies: ["main.js"] }, 'has no directory "main.js"'],
+    [
+      "a linked dependency",
+      { copies: ["node_modules/tool"], dependencies: ["tool"] },
+      'has no directory "node_modules/tool"',
+    ],
+    [
+      "copies without a package under test",
+      { copies: ["shared"], package: false },
+      "needs a package",
+    ],
+    [
+      "copies with an installation",
+      { copies: ["shared"], install: ["npm", "install"] },
+      "with `install`",
+    ],
+  ] as const)("rejects %s", async (_, options, message) => {
+    const creation = createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      ...options,
+    })
+    await expect(creation).rejects.toThrow(message)
+  })
+
+  test.each([
+    ["the directory", "linked", 'not "linked"'],
+    ["its node_modules", "linked/node_modules", "must not have a symbolic link"],
+    ["the scope of the package", "linked/node_modules/@scope", "must not have a symbolic link"],
+  ])(
+    "rejects %s as a symbolic link out of the consumer, and never writes there",
+    async (_, path, message) => {
+      await using outside = await createRepository({ "fixtures/main.js": "" })
+      const target = join(outside.dir, "fixtures")
+      const creation = createConsumer({
+        fixtures: join(repository.dir, "fixtures"),
+        package: repository.dir,
+        copies: ["linked"],
+        prepare: async dir => {
+          await mkdir(dirname(join(dir, path)), { recursive: true })
+          await symlink(target, join(dir, path))
+        },
+      })
+      await expect(creation).rejects.toThrow(message)
+      expect(await readdir(target)).toEqual(["main.js"])
+    },
+  )
+
+  test("rejects a link to node_modules of the consumer, where the copy would replace the main one", async () => {
+    const creation = createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      copies: ["shared"],
+      prepare: async dir => {
+        await mkdir(join(dir, "node_modules"))
+        await symlink(join(dir, "node_modules"), join(dir, "shared/node_modules"))
+      },
+    })
+    await expect(creation).rejects.toThrow("must not have a symbolic link")
   })
 })
 

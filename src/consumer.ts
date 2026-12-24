@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs"
-import { mkdir, writeFile } from "node:fs/promises"
-import { delimiter, join, resolve } from "node:path"
+import { mkdir, realpath, stat, writeFile } from "node:fs/promises"
+import { delimiter, dirname, join, resolve } from "node:path"
 
 import {
   expectFittingVersions,
@@ -11,7 +11,7 @@ import {
   link,
   resolveInstalled,
 } from "./dependencies"
-import { completeAll, copyDirectory } from "./files"
+import { completeAll, copyDirectory, isWithin } from "./files"
 import { extract, type PackedPackage, packInto, readManifest, type Tarball, toPath } from "./pack"
 import { runCommand, type RunOptions, type RunResult } from "./run"
 import { createTemporaryDirectory, removeTemporaryDirectory } from "./temporary"
@@ -43,6 +43,14 @@ export interface ConsumerOptions {
    * Without `install`, the fixtures can import a regular dependency of the package under test only when it is listed.
    */
   dependencies?: readonly string[] | Readonly<Record<string, string>>
+  /**
+   * Directories of the consumer whose modules import a separate copy of the package under test, such as `["shared"]`; the other modules import the main one.
+   *
+   * Each directory gets a copy of its own, and the copies share the linked dependencies.
+   * The directories must exist after `prepare`.
+   * The option needs a package under test, and cannot be combined with `install`.
+   */
+  copies?: readonly string[]
   /**
    * Command that installs the packages of the consumer, such as `["npm", "install"]`.
    *
@@ -93,7 +101,13 @@ const installTimeout = 300_000
  * Call `dispose()` after use, or declare the consumer with `await using`.
  */
 export async function createConsumer(options: ConsumerOptions): Promise<Consumer> {
-  const { dependencies = [], install, prepare } = options
+  const { dependencies = [], copies = [], install, prepare } = options
+  if (copies.length > 0) {
+    if (options.package === false) {
+      throw new TypeError("`copies` needs a package under test, but `package` is `false`.")
+    }
+    if (install) throw new TypeError("`copies` cannot be combined with `install`.")
+  }
   const fixtures = toPath(options.fixtures)
   const requested = Array.isArray(dependencies)
     ? Object.fromEntries((dependencies as readonly string[]).map(name => [name, name]))
@@ -126,7 +140,7 @@ export async function createConsumer(options: ConsumerOptions): Promise<Consumer
     if (install) {
       await runCommand(install, { cwd: dir, timeout: installTimeout, signal })
     } else {
-      linked = await linkPackages({ root, dir, tarball, own })
+      linked = await linkPackages({ root, dir, tarball, own, copies })
     }
     return createHandle({ root, dir, controller }, tarball, repository, linked)
   } catch (error) {
@@ -176,31 +190,85 @@ async function writeManifest(
 }
 
 /**
+ * Returns the distinct real paths of the directories of the consumer in `dir` that `copies` lists.
+ *
+ * It rejects directories that are missing or outside of the consumer, and those where a symbolic link would redirect package `name` to another place.
+ * It must run before the packages are linked: a directory reached through a link to the user's repository would get the copy there.
+ */
+async function resolveCopyDirectories(
+  dir: string,
+  copies: readonly string[],
+  name: string,
+): Promise<string[]> {
+  const directories = new Set<string>()
+  for (const path of copies) {
+    const location = resolve(dir, path)
+    const exists = existsSync(location)
+    // `prepare` can create symbolic links that lead out of the consumer.
+    const directory = exists ? await realpath(location) : location
+    if (directory === dir || !isWithin(directory, dir)) {
+      throw new TypeError(`\`copies\` must list subdirectories of the consumer, not "${path}".`)
+    }
+    if (!exists || !(await stat(directory)).isDirectory()) {
+      throw new Error(`The consumer has no directory "${path}", which \`copies\` lists.`)
+    }
+    const modules = join(directory, "node_modules")
+    // A symbolic link would redirect the copy into another directory, such as one of the user's repository.
+    // For a scoped package, the second path is the directory of the scope.
+    for (const parent of [modules, dirname(join(modules, name))]) {
+      if (existsSync(parent) && (await realpath(parent)) !== parent) {
+        throw new Error(
+          `The directory "${path}", which \`copies\` lists, must not have a symbolic link at ${parent}.`,
+        )
+      }
+    }
+    directories.add(directory)
+  }
+  return [...directories]
+}
+
+/** Extracts the package under test into `node_modules` of `directory`, and links its `inner` dependencies inside of it. */
+async function extractPackage(
+  { manifest: { name }, path }: Tarball,
+  inner: InstalledPackage[],
+  directory: string,
+): Promise<InstalledPackage> {
+  const target = join(directory, "node_modules", name)
+  await mkdir(target, { recursive: true })
+  await extract(path, target)
+  // The tarball can contain bundled dependencies, which take precedence.
+  const missing = inner.filter(item => !existsSync(join(target, "node_modules", item.name)))
+  await completeAll(missing.map(item => link(item, target)))
+  return { name, directory: target }
+}
+
+/**
  * Extracts the package under test, and links the packages of the repository.
  *
  * contributing/decisions/consumers/linked-dependencies-by-default.md weighs installing them.
  * The package is in `node_modules` of `root`, above the project, whose own dependencies the package cannot import.
  * Beside the package are its required peer dependencies and those of its dependencies that `own` lists, for the project to import them too.
  * Its other regular and optional dependencies are in its own `node_modules`, where the project cannot import them.
+ *
+ * Each additional copy is extracted into a directory of its own under `root`, and linked into its directory of the project.
+ * Node.js and Bun resolve imports from real paths, so a copy finds the same peer dependencies as the main one, and cannot import the dependencies of the project either.
  */
 async function linkPackages(options: {
   root: string
   dir: string
   tarball: Tarball | undefined
   own: InstalledPackage[]
+  copies: readonly string[]
 }): Promise<InstalledPackage[]> {
-  const { root, dir, tarball, own } = options
+  const { root, dir, tarball, own, copies } = options
   /** Peer dependencies, which the package shares with the project. */
   const shared: InstalledPackage[] = []
   /** Dependencies of the package alone. */
   const inner: InstalledPackage[] = []
   let declared: ReturnType<typeof getDeclaredDependencies> | undefined
   if (tarball) {
-    const { manifest, path } = tarball
-    const target = join(root, "node_modules", manifest.name)
-    await mkdir(target, { recursive: true })
-    await extract(path, target)
-
+    const { manifest } = tarball
+    const copyDirectories = await resolveCopyDirectories(dir, copies, manifest.name)
     declared = getDeclaredDependencies(manifest)
     const isInherited = (name: string) => !own.some(item => item.name === name)
     for (const name of declared.regular.filter(isInherited)) {
@@ -214,9 +282,13 @@ async function linkPackages(options: {
       if (directory !== undefined) inner.push({ name, directory })
     }
     await expectFittingVersions(manifest.name, declared.specifiers, [...inner, ...shared, ...own])
-    // The tarball can contain bundled dependencies, which take precedence.
-    const missing = inner.filter(({ name }) => !existsSync(join(target, "node_modules", name)))
-    await completeAll(missing.map(item => link(item, target)))
+    await completeAll([
+      extractPackage(tarball, inner, root),
+      ...copyDirectories.map(async (directory, index) => {
+        const copy = await extractPackage(tarball, inner, join(root, "copies", String(index + 1)))
+        await link(copy, directory)
+      }),
+    ])
   }
   await completeAll([
     ...shared.map(item => link(item, root)),

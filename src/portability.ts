@@ -1,5 +1,7 @@
 import { readdir, readFile } from "node:fs/promises"
-import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
+
+import { isWithin } from "./files"
 
 /** Throws if declarations contain non-portable file references: an absolute path, a path into `node_modules`, or a path out of the declarations. */
 export async function expectPortableDeclarations(declarations: string) {
@@ -44,8 +46,5 @@ function findSpecifiers(code: string): string[] {
 /** Tells whether `specifier` of a declaration in `directory` means the same in another installation. */
 function isPortable(specifier: string, directory: string, declarations: string): boolean {
   if (isAbsolute(specifier) || /(?:^|[\\/])node_modules[\\/]/.test(specifier)) return false
-  return (
-    !/^\.\.?(?:\/|$)/.test(specifier) ||
-    !/^\.\.(?:[\\/]|$)/.test(relative(declarations, resolve(directory, specifier)))
-  )
+  return !/^\.\.?(?:\/|$)/.test(specifier) || isWithin(resolve(directory, specifier), declarations)
 }

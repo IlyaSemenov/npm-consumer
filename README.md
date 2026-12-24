@@ -255,6 +255,45 @@ await expect(consumer.run("node", ["undeclared.mjs"])).rejects.toThrow(
 To test released versions from a registry, such as one that your test serves, pass `package: false` and an `install` command.
 Use `prepare` to write the dependencies and the registry settings into the consumer.
 
+## Testing several copies of your package
+
+An application and one of its packages can install your package separately, even at the same version, and load two copies of it in one process.
+Each copy has its own classes and module-level variables, so an object that one copy created fails an `instanceof` check against the same class of another copy.
+
+To test this, put the modules that represent the other package into a directory of the fixtures:
+
+```ts
+// fixtures/shared/shape.ts
+import { Square } from "my-package"
+
+export const shape = new Square(3)
+```
+
+```ts
+// fixtures/copies.ts
+import { isSquare } from "my-package"
+
+import { shape } from "./shared/shape.ts"
+
+console.log(isSquare(shape))
+```
+
+List the directory in `copies`:
+
+```ts
+await using consumer = await createConsumer({ fixtures, copies: ["shared"] })
+const { stdout } = await consumer.run("node", ["copies.ts"])
+// Fails if `isSquare` uses `instanceof`.
+expect(stdout).toBe("true\n")
+```
+
+Modules in `shared/` import a copy of their own, and the other modules import the main one.
+Each listed directory gets a separate copy.
+The copies share the linked dependencies of your package, including peer dependencies, and the fixtures still cannot import its regular dependencies unless you list them in `dependencies`.
+
+`checkTypes` and `checkDeclarations` do not tell the copies apart.
+`copies` cannot be combined with `install`.
+
 ## Running commands
 
 `run` returns the output of a command, and throws a `CommandError` with the output when the command fails.
@@ -287,6 +326,7 @@ Keep a scenario in a consumer test only if it can pass on the sources and fail b
 - TypeScript cannot emit the declaration of a value that users create with your package.
 - Your package imports a dependency that it does not declare, or a function that a supported version of a peer dependency lacks.
 - Two entry points contain copies of the same class, so `instanceof` fails between them.
+- An application and one of its packages load [separate copies of your package](#testing-several-copies-of-your-package) that need to accept each other's objects.
 
 Test the rest on the sources of your package, where tests are faster and simpler.
 A consumer test needs one representative call of a function, not all of its cases.
