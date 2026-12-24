@@ -1,5 +1,12 @@
 # npm-consumer
 
+## 1.2.0
+
+### Minor Changes
+
+- 0f2c7fb: Accept other versions of the package under test in `copies`, such as `{ shared: "my-package-1" }`.
+- e18b31c: Add the `copies` option to `createConsumer` to give selected directories of the consumer separate copies of the package under test.
+
 ## 1.1.0
 
 ### Minor Changes
