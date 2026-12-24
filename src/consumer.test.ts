@@ -385,6 +385,231 @@ describe("copies", () => {
   })
 })
 
+describe("copies of other versions", () => {
+  let repository: Awaited<ReturnType<typeof createRepository>>
+
+  beforeAll(async () => {
+    /** Returns the module and the declaration of a version of the package. */
+    const createVersion = (version: number, dependencies: string[]): Files => ({
+      "index.js": `${dependencies.map(name => `import ${name} from "${name}"`).join("\n")}
+        export const version = ${version}
+        export const dependencies = { ${dependencies.join(", ")} }
+        export class Tested {}`,
+      "index.d.ts": `export declare const version: ${version}`,
+      "undeclared.js": 'import "tool"',
+    })
+    const manifest = {
+      name: "tested",
+      type: "module",
+      exports: {
+        ".": { types: "./index.d.ts", default: "./index.js" },
+        "./undeclared": "./undeclared.js",
+        "./generated": "./generated.mjs",
+      },
+      files: ["*.js", "*.d.ts"],
+    }
+    const installed = Object.entries({
+      "package.json": {
+        ...manifest,
+        version: "1.0.0",
+        dependencies: { regular: "^1.0.0", moved: "npm:original@^1.0.0" },
+        peerDependencies: { peer: "^1.0.0 || ^2.0.0", dropped: "^1.0.0", optional: "^1.0.0" },
+        peerDependenciesMeta: { optional: { optional: true } },
+      },
+      ...createVersion(1, ["regular", "moved", "peer", "dropped", "optional"]),
+      // The installation has created this file, which `files` does not list.
+      "generated.mjs": "export const generated = true",
+      ...createInstalledPackage("regular", {}, 'export default "regular 1"'),
+      ...createInstalledPackage("moved", { name: "original" }, 'export default "original"'),
+    }).map(([path, content]) => [`node_modules/tested-1/${path}`, content])
+    repository = await createRepository({
+      "package.json": {
+        ...manifest,
+        version: "2.0.0",
+        dependencies: { regular: "^2.0.0" },
+        peerDependencies: { peer: "^1.0.0 || ^2.0.0 || ^3.0.0", moved: "^1.0.0" },
+      },
+      ...createVersion(2, ["regular", "peer"]),
+      ...(Object.fromEntries(installed) as Files),
+      ...createInstalledPackage("regular", { version: "2.0.0" }, 'export default "regular 2"'),
+      ...createInstalledPackage("peer"),
+      ...createInstalledPackage(
+        "peer-2",
+        { name: "peer", version: "2.0.0" },
+        'export default "peer 2"',
+      ),
+      ...createInstalledPackage("peer-3", { name: "peer", version: "3.0.0" }),
+      ...createInstalledPackage(
+        "replacement",
+        { name: "regular", version: "2.5.0" },
+        'export default "replacement"',
+      ),
+      ...createInstalledPackage("moved"),
+      ...createInstalledPackage("dropped"),
+      ...createInstalledPackage("optional"),
+      ...createInstalledPackage("tool"),
+      "fixtures/main.js": `
+        import * as main from "tested"
+        import * as legacy from "./legacy/copy.js"
+        import * as shared from "./shared/copy.js"
+        console.log(JSON.stringify({
+          main: main.dependencies,
+          shared: shared.dependencies,
+          legacy: legacy.dependencies,
+          versions: [main, shared, legacy].map(copy => copy.version),
+          classes: new Set([main, shared, legacy].map(copy => copy.Tested)).size,
+        }))
+      `,
+      "fixtures/legacy/copy.js": 'export * from "tested"',
+      "fixtures/shared/copy.js": 'export * from "tested"',
+      "fixtures/legacy/undeclared.js": 'import "tested/undeclared"',
+      "fixtures/legacy/generated.js": 'import "tested/generated"',
+      "fixtures/dropped.js": 'import "dropped"',
+      "fixtures/versions.ts":
+        'import { version } from "tested"\nimport { legacy } from "./legacy/version.ts"\nexport const versions: [2, 1] = [version, legacy]',
+      "fixtures/legacy/version.ts":
+        'import { version } from "tested"\nexport const legacy = version',
+      "fixtures/tsconfig.json": {
+        compilerOptions: {
+          module: "nodenext",
+          strict: true,
+          noEmit: true,
+          allowImportingTsExtensions: true,
+          types: [],
+        },
+        include: ["versions.ts"],
+      },
+    })
+  })
+
+  afterAll(() => repository?.[Symbol.asyncDispose]())
+
+  describe("with an installed version", () => {
+    let consumer: Consumer
+
+    beforeAll(async () => {
+      await using packed = await pack(repository.dir)
+      consumer = await createConsumer({
+        fixtures: join(repository.dir, "fixtures"),
+        package: packed,
+        dependencies: { peer: "peer-2", optional: "optional", tool: "tool" },
+        copies: { shared: packed, legacy: "tested-1" },
+      })
+    })
+
+    afterAll(() => consumer?.dispose())
+
+    describe.each(["node", "bun"])("%s", runtime => {
+      test("loads each version with its own regular dependencies and shared peer dependencies", async () => {
+        expect(JSON.parse((await consumer.run(runtime, ["main.js"])).stdout)).toEqual({
+          main: { regular: "regular 2", peer: "peer 2" },
+          shared: { regular: "regular 2", peer: "peer 2" },
+          legacy: {
+            regular: "regular 1",
+            // A peer dependency of the main copy, even of the same version, does not replace it.
+            moved: "original",
+            peer: "peer 2",
+            dropped: "dropped",
+            optional: "optional",
+          },
+          versions: [2, 2, 1],
+          classes: 3,
+        })
+      })
+
+      test("keeps fixture-only dependencies out of reach of the version, and its private peer dependencies out of reach of the consumer", async () => {
+        await expect(consumer.run(runtime, ["legacy/undeclared.js"])).rejects.toThrow(
+          "Cannot find package 'tool'",
+        )
+        await expect(consumer.run(runtime, ["dropped.js"])).rejects.toThrow(
+          "Cannot find package 'dropped'",
+        )
+      })
+    })
+
+    test("preserves the files that the installation of the version created", async () => {
+      await consumer.run("node", ["legacy/generated.js"])
+    })
+
+    test("type-checks each module against its version with tsc, and against the main one with checkTypes and checkDeclarations", async () => {
+      await consumer.tsc()
+      const options = { include: ["versions.ts"] }
+      const message = "Type '2' is not assignable to type '1'"
+      await expect(consumer.checkTypes(options)).rejects.toThrow(message)
+      await expect(consumer.checkDeclarations(options)).rejects.toThrow(message)
+    }, 30_000)
+  })
+
+  test("replaces a listed regular dependency only in the versions whose range it fits, and hides the packages of the main copy from a version packed elsewhere", async () => {
+    await using elsewhere = await createRepository({
+      "package.json": {
+        name: "tested",
+        version: "1.5.0",
+        type: "module",
+        exports: "./index.js",
+        dependencies: { regular: "^1.0.0 || ^2.0.0" },
+        // It is not installed there, and the main copy has another version.
+        optionalDependencies: { peer: "^9.0.0" },
+      },
+      "index.js": `import regular from "regular"
+        const peer = await import("peer").then(
+          module => module.default,
+          error => /Cannot find package '.*?'/.exec(error.message)?.[0],
+        )
+        export const version = 1.5
+        export const dependencies = { regular, peer }
+        export class Tested {}`,
+    })
+    const packed = await pack(elsewhere.dir)
+    await using consumer = await createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      dependencies: { regular: "replacement", optional: "optional" },
+      copies: { shared: packed, legacy: "tested-1" },
+    })
+    await packed.dispose()
+    for (const runtime of ["node", "bun"]) {
+      const output = JSON.parse((await consumer.run(runtime, ["main.js"])).stdout)
+      expect(output).toMatchObject({
+        main: { regular: "replacement", peer: "peer" },
+        shared: { regular: "replacement", peer: "Cannot find package 'peer'" },
+        legacy: { regular: "regular 1", peer: "peer" },
+        versions: [2, 1.5, 1],
+      })
+    }
+  })
+
+  test.each([
+    [
+      "another package",
+      { copies: { shared: "tool" } },
+      "versions of tested, the package under test, not tool",
+    ],
+    [
+      "a version that is not installed",
+      { copies: { shared: "tested-0" } },
+      "tested-0 is not installed",
+    ],
+    [
+      "different sources for one directory",
+      { copies: { shared: "tested-1", "./shared": "tested-2" } },
+      'different sources for the directory "./shared"',
+    ],
+    [
+      "a peer dependency that does not fit the version",
+      { copies: { shared: "tested-1" }, dependencies: { peer: "peer-3" } },
+      /declared by tested@1\.0\.0: peer@3\.0\.0 does not satisfy \^1\.0\.0 \|\| \^2\.0\.0\.$/,
+    ],
+  ])("rejects %s", async (_, options, message) => {
+    const creation = createConsumer({
+      fixtures: join(repository.dir, "fixtures"),
+      package: repository.dir,
+      ...(options as object),
+    })
+    await expect(creation).rejects.toThrow(message)
+  })
+})
+
 describe("install", () => {
   /** Copies the manifest of the consumer to `installed.json` for inspection. */
   const install = ["node", "-e", 'require("fs").copyFileSync("package.json", "installed.json")']

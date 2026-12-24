@@ -291,8 +291,38 @@ Modules in `shared/` import a copy of their own, and the other modules import th
 Each listed directory gets a separate copy.
 The copies share the linked dependencies of your package, including peer dependencies, and the fixtures still cannot import its regular dependencies unless you list them in `dependencies`.
 
-`checkTypes` and `checkDeclarations` do not tell the copies apart.
+`checkTypes` and `checkDeclarations` use the main copy for all modules, while [`tsc`](#using-your-own-configuration) uses the copy that each module imports.
 `copies` cannot be combined with `install`.
+
+### Loading another version
+
+To test your package next to an earlier major version of it, install that version in your repository under an alias, such as `my-package-1`:
+
+```sh
+npm install --save-dev my-package-1@npm:my-package@1
+```
+
+Map the directory to the alias:
+
+```ts
+await using consumer = await createConsumer({ fixtures, copies: { shared: "my-package-1" } })
+```
+
+Modules in `shared/` import version 1 by the usual name of your package, and the other modules import the current version.
+
+The copies share the peer dependencies of the consumer, so these must fit the range of every version that declares them as peers.
+A copy of another version has regular and optional dependencies of its own, and those that you list in `dependencies` replace the linked ones whose ranges they fit.
+
+To also load a second copy of the current version, add another directory to the fixtures, such as `other/`, and pass the result of `pack` for it:
+
+```ts
+await using packed = await pack()
+await using consumer = await createConsumer({
+  fixtures,
+  package: packed,
+  copies: { shared: "my-package-1", other: packed },
+})
+```
 
 ## Running commands
 

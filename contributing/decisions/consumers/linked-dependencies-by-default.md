@@ -8,8 +8,12 @@ It shares its required peer dependencies with the project, and those of its depe
 Its other regular and optional dependencies are inside of it, where the project cannot import them.
 A hoisted layout, such as the default one of npm, can hide a missing re-export, because TypeScript can name the type through the dependency directly, while the same declaration can fail to emit in a strict layout.
 
-Each directory listed in `copies` has a link to another extracted copy of the package under test, which is also outside of the consumer project.
-Extracting the copy right into the directory would save the link, but the copy could then import what only the fixtures need, and would look for its peer dependencies along a different path from the main copy.
+Each directory listed in `copies` has a link to another copy of the package under test, which is outside of the consumer project and of the directory with the main copy, and has links only to its own dependencies.
+Putting the copy right into the directory would save the link, but the copy could then import what only the fixtures need, or a peer dependency that only the main copy declares.
+
+A copy of another version that the repository has installed gets the installed files.
+Linking the installed directory itself would be simpler, but the copy would then take its peer dependencies from the repository even when the test replaces them, and could import undeclared packages of the repository.
+Packing the version again could leave out files that its installation created and that the package does not publish.
 
 Linking needs no network and uses the versions installed in the user's repository.
 `createConsumer` compares them with the ranges that the package under test declares, because the tests can pass with a peer dependency outside of its range, although npm refuses to install it.

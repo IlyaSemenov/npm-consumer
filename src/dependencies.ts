@@ -44,6 +44,8 @@ interface DeclaredDependencies {
   optional: string[]
   /** Peer dependencies without the optional ones, which npm does not install by itself. */
   peers: string[]
+  /** Peer dependencies that may be missing. */
+  optionalPeers: string[]
   /** Version specifiers of every package that the manifest declares, including optional peers. */
   specifiers: Map<string, string>
 }
@@ -55,12 +57,13 @@ export function getDeclaredDependencies(manifest: PackageManifest): DeclaredDepe
   // As in npm, `optionalDependencies` take precedence over `dependencies`, and both over `peerDependencies`.
   const regular = Object.keys(manifest.dependencies ?? {}).filter(name => !optional.includes(name))
   const others = new Set([...regular, ...optional])
+  const peers = allPeers.filter(name => !others.has(name))
+  const isOptional = (name: string) => manifest.peerDependenciesMeta?.[name]?.optional === true
   return {
     regular,
     optional,
-    peers: allPeers.filter(
-      name => !others.has(name) && !manifest.peerDependenciesMeta?.[name]?.optional,
-    ),
+    peers: peers.filter(name => !isOptional(name)),
+    optionalPeers: peers.filter(isOptional),
     specifiers: new Map(
       Object.entries({
         ...manifest.peerDependencies,
@@ -84,11 +87,12 @@ export function fitsSpecifier(version: string, specifier: string): boolean {
   return satisfies(version, range, { loose: true })
 }
 
-/** Throws if a linked package has a version that does not fit its specifier in the package under test. */
+/** Throws if a linked package has a version that does not fit its specifier in the package that uses it; `advice` ends the message. */
 export async function expectFittingVersions(
   packageName: string,
   specifiers: ReadonlyMap<string, string>,
   linked: readonly InstalledPackage[],
+  advice = "",
 ) {
   const conflicts: string[] = []
   for (const { name, directory } of linked) {
@@ -101,7 +105,7 @@ export async function expectFittingVersions(
   }
   if (conflicts.length > 0) {
     throw new Error(
-      `Linked dependency versions do not satisfy the ranges declared by ${packageName}: ${conflicts.join(", ")}. To test an unsupported peer dependency, pass an install command that accepts it.`,
+      `Linked dependency versions do not satisfy the ranges declared by ${packageName}: ${conflicts.join(", ")}.${advice && ` ${advice}`}`,
     )
   }
 }
