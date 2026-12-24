@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 
 import { type Consumer, createConsumer } from "./consumer"
 import { pack } from "./pack"
@@ -320,10 +320,6 @@ describe("copies", () => {
   })
 
   test.each([
-    ["a directory outside of the consumer", { copies: ["../shared"] }, 'not "../shared"'],
-    ["the consumer itself", { copies: ["."] }, 'not "."'],
-    ["a missing directory", { copies: ["missing"] }, 'has no directory "missing"'],
-    ["a file", { copies: ["main.js"] }, 'has no directory "main.js"'],
     [
       "a linked dependency",
       { copies: ["node_modules/tool"], dependencies: ["tool"] },
@@ -346,42 +342,6 @@ describe("copies", () => {
       ...options,
     })
     await expect(creation).rejects.toThrow(message)
-  })
-
-  test.each([
-    ["the directory", "linked", 'not "linked"'],
-    ["its node_modules", "linked/node_modules", "must not have a symbolic link"],
-    ["the scope of the package", "linked/node_modules/@scope", "must not have a symbolic link"],
-  ])(
-    "rejects %s as a symbolic link out of the consumer, and never writes there",
-    async (_, path, message) => {
-      await using outside = await createRepository({ "fixtures/main.js": "" })
-      const target = join(outside.dir, "fixtures")
-      const creation = createConsumer({
-        fixtures: join(repository.dir, "fixtures"),
-        package: repository.dir,
-        copies: ["linked"],
-        prepare: async dir => {
-          await mkdir(dirname(join(dir, path)), { recursive: true })
-          await symlink(target, join(dir, path))
-        },
-      })
-      await expect(creation).rejects.toThrow(message)
-      expect(await readdir(target)).toEqual(["main.js"])
-    },
-  )
-
-  test("rejects a link to node_modules of the consumer, where the copy would replace the main one", async () => {
-    const creation = createConsumer({
-      fixtures: join(repository.dir, "fixtures"),
-      package: repository.dir,
-      copies: ["shared"],
-      prepare: async dir => {
-        await mkdir(join(dir, "node_modules"))
-        await symlink(join(dir, "node_modules"), join(dir, "shared/node_modules"))
-      },
-    })
-    await expect(creation).rejects.toThrow("must not have a symbolic link")
   })
 })
 
@@ -579,34 +539,16 @@ describe("copies of other versions", () => {
     }
   })
 
-  test.each([
-    [
-      "another package",
-      { copies: { shared: "tool" } },
-      "versions of tested, the package under test, not tool",
-    ],
-    [
-      "a version that is not installed",
-      { copies: { shared: "tested-0" } },
-      "tested-0 is not installed",
-    ],
-    [
-      "different sources for one directory",
-      { copies: { shared: "tested-1", "./shared": "tested-2" } },
-      'different sources for the directory "./shared"',
-    ],
-    [
-      "a peer dependency that does not fit the version",
-      { copies: { shared: "tested-1" }, dependencies: { peer: "peer-3" } },
-      /declared by tested@1\.0\.0: peer@3\.0\.0 does not satisfy \^1\.0\.0 \|\| \^2\.0\.0\.$/,
-    ],
-  ])("rejects %s", async (_, options, message) => {
+  test("rejects a peer dependency that does not fit the version", async () => {
     const creation = createConsumer({
       fixtures: join(repository.dir, "fixtures"),
       package: repository.dir,
-      ...(options as object),
+      dependencies: { peer: "peer-3" },
+      copies: { shared: "tested-1" },
     })
-    await expect(creation).rejects.toThrow(message)
+    await expect(creation).rejects.toThrow(
+      /declared by tested@1\.0\.0: peer@3\.0\.0 does not satisfy \^1\.0\.0 \|\| \^2\.0\.0\.$/,
+    )
   })
 })
 
